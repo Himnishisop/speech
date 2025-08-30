@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>AI TTS (Client-side, No Server)</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <style>
+    body { font-family: system-ui, Arial, sans-serif; max-width: 720px; margin: 40px auto; padding: 0 16px; }
+    textarea { width: 100%; min-height: 120px; padding: 12px; font-size: 16px; }
+    button { padding: 10px 16px; font-size: 16px; cursor: pointer; }
+    .row { display: flex; gap: 8px; align-items: center; margin-top: 10px; flex-wrap: wrap; }
+    .status { margin-top: 8px; opacity: 0.8; }
+    audio { width: 100%; margin-top: 12px; }
+    a[download] { display:inline-block; margin-top:10px; }
+  </style>
+</head>
+<body>
+  <h1>AI Text → Speech (Browser-only)</h1>
+  <p>Model loads in your browser. No server, no token, no limits from providers.</p>
+
+  <textarea id="text">
+Hey! This is a fully client-side AI voice demo. No servers. No tokens. Just your browser running a real TTS model. 🚀
+  </textarea>
+
+  <div class="row">
+    <label><input type="checkbox" id="useWebGPU"> Use WebGPU (faster if supported)</label>
+    <button id="go">Generate</button>
+    <span class="status" id="status"></span>
+  </div>
+
+  <audio id="player" controls></audio>
+  <div><a id="download" href="#" download="speech.wav" style="display:none;">⬇️ Download WAV</a></div>
+
+  <script type="module">
+    // Import Transformers.js from CDN
+    import { pipeline } from "https://cdn.jsdelivr.net/npm/@xenova/transformers@3.0.0";
+
+    const textEl = document.getElementById('text');
+    const goBtn = document.getElementById('go');
+    const statusEl = document.getElementById('status');
+    const audioEl = document.getElementById('player');
+    const dlLink = document.getElementById('download');
+    const useWebGPU = document.getElementById('useWebGPU');
+
+    let ttsPipe = null;
+
+    async function getPipeline() {
+      if (ttsPipe) return ttsPipe;
+      statusEl.textContent = "Loading model (first time is heavier, ~50–150MB)…";
+      // Choose device based on checkbox
+      const device = useWebGPU.checked ? 'webgpu' : undefined;
+      // Load TTS pipeline with Xenova/mms-tts-eng
+      ttsPipe = await pipeline("text-to-speech", "Xenova/mms-tts-eng", {
+        // dtype: 'q8' // (optional) quantized; default is fine
+        device,
+      });
+      statusEl.textContent = "Model ready ✅";
+      return ttsPipe;
+    }
+
+    function floatTo16BitPCM(float32Array) {
+      const buffer = new ArrayBuffer(float32Array.length * 2);
+      const view = new DataView(buffer);
+      let offset = 0;
+      for (let i = 0; i < float32Array.length; i++, offset += 2) {
+        let s = Math.max(-1, Math.min(1, float32Array[i]));
+        view.setInt16(offset, s < 0 ? s * 0x8000 : s * 0x7FFF, true);
+      }
+      return buffer;
+    }
+
+    function wavEncodePCM(float32Array, sampleRate) {
+      const pcm = floatTo16BitPCM(float32Array);
+      const wavBuffer = new ArrayBuffer(44 + pcm.byteLength);
+      const view = new DataView(wavBuffer);
+
+      // RIFF header
+      function writeString(view, offset, str) {
+        for (let i = 0; i < str.length; i++) view.setUint8(offset + i, str.charCodeAt(i));
+      }
+      writeString(view, 0, 'RIFF');
+      view.setUint32(4, 36 + pcm.byteLength, true);
+      writeString(view, 8, 'WAVE');
+      writeString(view, 12, 'fmt ');
+      view.setUint32(16, 16, true);          // Subchunk1Size (16 for PCM)
+      view.setUint16(20, 1, true);           // AudioFormat (1 = PCM)
+      view.setUint16(22, 1, true);           // NumChannels
+      view.setUint32(24, sampleRate, true);  // SampleRate
+      view.setUint32(28, sampleRate * 2, true); // ByteRate (SampleRate * NumChannels * BitsPerSample/8)
+      view.setUint16(32, 2, true);           // BlockAlign (NumChannels * BitsPerSample/8)
+      view.setUint16(34, 16, true);          // BitsPerSample
+      writeString(view, 36, 'data');
+      view.setUint32(40, pcm.byteLength, true);
+      // PCM data
+      new Uint8Array(wavBuffer, 44).set(new Uint8Array(pcm));
+      return new Blob([wavBuffer], { type: 'audio/wav' });
+    }
+
+    goBtn.addEventListener('click', async () => {
+      const text = textEl.value.trim();
+      if (!text) return;
+
+      goBtn.disabled = true;
+      dlLink.style.display = 'none';
+      statusEl.textContent = "Synthesizing… (first run may take longer)";
+
+      try {
+        const pipe = await getPipeline();
+        const out = await pipe(text);
+        // out = { audio: Float32Array, sampling_rate: 16000 }
+        const blob = wavEncodePCM(out.audio, out.sampling_rate);
+        const url = URL.createObjectURL(blob);
+        audioEl.src = url;
+        dlLink.href = url;
+        dlLink.style.display = 'inline-block';
+        statusEl.textContent = "Done ✅";
+      } catch (e) {
+        console.error(e);
+        statusEl.textContent = "Error ❌ (see console)";
+        alert("Failed: " + (e?.message || e));
+      } finally {
+        goBtn.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>
